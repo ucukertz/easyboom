@@ -27,6 +27,7 @@ const state = {
   paceAudio: 'scale', // 'scale' or 'repeat'
   boomerangAudio: false,
   boomerangReverseOnly: false,
+  boomerangLoopable: false,
   consoleCollapsed: true,
   stabilizeWorkers: 1,
   stabilizeThreshold: 0.3,
@@ -65,6 +66,37 @@ window.updateBoomerangAudio = (val) => {
 
 window.updateBoomerangReverseOnly = (val) => {
   state.boomerangReverseOnly = !!val;
+  render();
+};
+
+window.updateBoomerangLoopable = (val) => {
+  state.boomerangLoopable = !!val;
+  render();
+};
+
+window.stepFrame = (key, delta, boundKey) => {
+  const max = state.video1Meta.frames || 0;
+  let val = state[key] + delta;
+  if (boundKey !== undefined) {
+    val = delta > 0 ? Math.max(val, state[boundKey]) : Math.min(val, state[boundKey]);
+  }
+  state[key] = Math.max(0, Math.min(max, val));
+  const videoEl = document.getElementById('v-video1');
+  if (videoEl && state.video1Meta.fps) {
+    const time = state[key] / state.video1Meta.fps;
+    videoEl.currentTime = time;
+    state.videoStates['v-video1'] = { currentTime: time, isPlaying: !videoEl.paused };
+  }
+  render();
+};
+
+window.stepVideo = (delta) => {
+  const videoEl = document.getElementById('v-video1');
+  if (!videoEl || !state.video1Meta.fps) return;
+  const step = 1 / state.video1Meta.fps;
+  const duration = videoEl.duration || 0;
+  videoEl.currentTime = Math.max(0, Math.min(duration, videoEl.currentTime + delta * step));
+  state.videoStates['v-video1'] = { currentTime: videoEl.currentTime, isPlaying: !videoEl.paused };
   render();
 };
 
@@ -365,11 +397,11 @@ function renderTabSettings() {
                          ${!isLoaded ? 'disabled' : ''}
                          oninput="window.updateExcludeStart(this.value)"
                          style="width: 100%; cursor: pointer;" />
-                  <button onclick="window.fetchFromSource('boomerang-start')"
-                          ${!isLoaded ? 'disabled' : ''}
-                          style="margin-top: 0.4rem; width: 100%; padding: 0.3rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; text-transform: uppercase; font-weight: bold;">
-                    Fetch from source
-                  </button>
+                  <div style="display: flex; gap: 0.3rem; margin-top: 0.4rem;">
+                     <button onclick="window.stepFrame('excludeStart', -1)" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">&laquo; step</button>
+                     <button onclick="window.fetchFromSource('boomerang-start')" ${!isLoaded ? 'disabled' : ''} style="flex: 1; padding: 0.3rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; text-transform: uppercase; font-weight: bold;">Fetch from source</button>
+                     <button onclick="window.stepFrame('excludeStart', 1)" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">step &raquo;</button>
+                  </div>
                </div>
 
                <div>
@@ -383,25 +415,28 @@ function renderTabSettings() {
                          ${!isLoaded ? 'disabled' : ''}
                          oninput="window.updateExcludeFrames(this.value)"
                          style="width: 100%; cursor: pointer;" />
-                  <button onclick="window.fetchFromSource('boomerang-end')"
-                          ${!isLoaded ? 'disabled' : ''}
-                          style="margin-top: 0.4rem; width: 100%; padding: 0.3rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; text-transform: uppercase; font-weight: bold;">
-                    Fetch from source
-                  </button>
+                  <div style="display: flex; gap: 0.3rem; margin-top: 0.4rem;">
+                     <button onclick="window.stepFrame('excludeFrames', -1)" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">&laquo; step</button>
+                     <button onclick="window.fetchFromSource('boomerang-end')" ${!isLoaded ? 'disabled' : ''} style="flex: 1; padding: 0.3rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; text-transform: uppercase; font-weight: bold;">Fetch from source</button>
+                     <button onclick="window.stepFrame('excludeFrames', 1)" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">step &raquo;</button>
+                  </div>
                </div>
             </div>
             
             <div style="display: flex; gap: 1.5rem; align-items: center; margin-top: 0.5rem;">
+               <label style="display: flex; align-items: center; gap: 0.4rem; cursor: pointer; color: ${state.boomerangLoopable ? 'var(--accent)' : 'var(--text-muted)'}; font-size: 0.8rem;">
+                  <input type="checkbox" id="boomerangLoopableCheck" ${state.boomerangLoopable ? 'checked' : ''} onchange="window.updateBoomerangLoopable(this.checked)"> Loopable
+               </label>
                <label style="display: flex; align-items: center; gap: 0.4rem; cursor: pointer; color: ${state.boomerangAudio ? 'var(--accent)' : 'var(--text-muted)'}; font-size: 0.8rem;">
                   <input type="checkbox" id="boomerangAudioCheck" ${state.boomerangAudio ? 'checked' : ''} onchange="window.updateBoomerangAudio(this.checked)"> Flip Audio
                </label>
                <label style="display: flex; align-items: center; gap: 0.4rem; cursor: pointer; color: ${state.boomerangReverseOnly ? 'var(--accent)' : 'var(--text-muted)'}; font-size: 0.8rem;">
-                  <input type="checkbox" id="boomerangReverseOnlyCheck" ${state.boomerangReverseOnly ? 'checked' : ''} onchange="window.updateBoomerangReverseOnly(this.checked)"> Only Reverse
-               </label>
-            </div>
+                   <input type="checkbox" id="boomerangReverseOnlyCheck" ${state.boomerangReverseOnly ? 'checked' : ''} onchange="window.updateBoomerangReverseOnly(this.checked)"> Only Reverse
+                </label>
+             </div>
          </div>
          
-         <button class="primary-btn" 
+         <button class="primary-btn"
                  onclick="window.startProcessing()" 
                  style="min-width: 200px; padding: 1.2rem;"
                  ${canProcess() ? '' : 'disabled'}>
@@ -418,7 +453,11 @@ function renderTabSettings() {
          <div style="flex: 1; display: flex; flex-direction: column; gap: 1rem;">
             <div style="display: flex; justify-content: space-between; align-items: center;">
                <label style="font-size: 0.8rem; color: var(--text-muted); font-weight: bold; text-transform: uppercase;">Capture Frame</label>
-               <span style="font-size: 1rem; color: var(--accent); font-family: monospace; font-weight: bold; background: var(--bg-dark); padding: 0.2rem 0.6rem; border-radius: 4px;">Time: ${state.videoStates['v-video1'] ? window.framesToTime(Math.floor(state.videoStates['v-video1'].currentTime * meta.fps), meta.fps) : '00:00:00.000'}</span>
+               <span style="display: flex; align-items: center; gap: 0.3rem;">
+                  <button onclick="window.stepVideo(-1)" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">&laquo; step</button>
+                  <span style="font-size: 1rem; color: var(--accent); font-family: monospace; font-weight: bold; background: var(--bg-dark); padding: 0.2rem 0.6rem; border-radius: 4px;">Time: ${state.videoStates['v-video1'] ? window.framesToTime(Math.floor(state.videoStates['v-video1'].currentTime * meta.fps), meta.fps) : '00:00:00.000'}</span>
+                  <button onclick="window.stepVideo(1)" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">step &raquo;</button>
+               </span>
             </div>
             <div style="color: var(--text-muted); font-size: 0.75rem;">Seek the video to the desired frame and click "Extract Current Frame".</div>
          </div>
@@ -451,11 +490,11 @@ function renderTabSettings() {
                         ${!isLoaded ? 'disabled' : ''}
                         oninput="window.updateCutFrames('start', this.value)"
                         style="width: 100%; cursor: pointer;" />
-                 <button onclick="window.fetchFromSource('start')"
-                         ${!isLoaded ? 'disabled' : ''}
-                         style="margin-top: 0.4rem; width: 100%; padding: 0.3rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; text-transform: uppercase; font-weight: bold;">
-                   Fetch from source
-                 </button>
+                 <div style="display: flex; gap: 0.3rem; margin-top: 0.4rem;">
+                    <button onclick="window.stepFrame('cutStartFrame', -1, 'cutEndFrame')" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">&laquo; step</button>
+                    <button onclick="window.fetchFromSource('start')" ${!isLoaded ? 'disabled' : ''} style="flex: 1; padding: 0.3rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; text-transform: uppercase; font-weight: bold;">Fetch from source</button>
+                    <button onclick="window.stepFrame('cutStartFrame', 1, 'cutEndFrame')" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">step &raquo;</button>
+                 </div>
               </div>
               <div style="width: 100%;">
                  <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
@@ -468,11 +507,11 @@ function renderTabSettings() {
                         ${!isLoaded ? 'disabled' : ''}
                         oninput="window.updateCutFrames('end', this.value)"
                         style="width: 100%; cursor: pointer;" />
-                 <button onclick="window.fetchFromSource('end')"
-                         ${!isLoaded ? 'disabled' : ''}
-                         style="margin-top: 0.4rem; width: 100%; padding: 0.3rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; text-transform: uppercase; font-weight: bold;">
-                   Fetch from source
-                 </button>
+                 <div style="display: flex; gap: 0.3rem; margin-top: 0.4rem;">
+                    <button onclick="window.stepFrame('cutEndFrame', -1, 'cutStartFrame')" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">&laquo; step</button>
+                    <button onclick="window.fetchFromSource('end')" ${!isLoaded ? 'disabled' : ''} style="flex: 1; padding: 0.3rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; text-transform: uppercase; font-weight: bold;">Fetch from source</button>
+                    <button onclick="window.stepFrame('cutEndFrame', 1, 'cutStartFrame')" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">step &raquo;</button>
+                 </div>
               </div>
             </div>
          </div>
@@ -687,7 +726,7 @@ window.startProcessing = async () => {
     } else if (state.activeTab === 'cut') {
       result = await ProcessCut(state.video1.path, state.cutStartFrame, state.cutEndFrame);
     } else if (state.activeTab === 'boomerang') {
-      result = await ProcessBoomerang(state.video1.path, state.excludeStart, (state.video1Meta.frames || 0) - state.excludeFrames, state.boomerangAudio, state.boomerangReverseOnly);
+      result = await ProcessBoomerang(state.video1.path, state.excludeStart, (state.video1Meta.frames || 0) - state.excludeFrames, state.boomerangAudio, state.boomerangReverseOnly, state.boomerangLoopable);
     } else if (state.activeTab === 'pace') {
       result = await ProcessPace(state.video1.path, state.pace, state.paceAudio);
     } else if (state.activeTab === 'extract') {

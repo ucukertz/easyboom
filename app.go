@@ -249,7 +249,7 @@ func (a *App) ProcessCut(input string, startFrame, endFrame int) (string, error)
 }
 
 // ProcessBoomerang creates a forward-backward loop (1-2-2-1 visually and optionally 1-2-2-1 audio)
-func (a *App) ProcessBoomerang(input string, excludeStart, excludeEnd int, boomerangAudio bool, reverseOnly bool) (string, error) {
+func (a *App) ProcessBoomerang(input string, excludeStart, excludeEnd int, boomerangAudio bool, reverseOnly bool, loopable bool) (string, error) {
 	output := a.getOutputPath("boomerang", input)
 
 	var filter string
@@ -292,6 +292,9 @@ func (a *App) ProcessBoomerang(input string, excludeStart, excludeEnd int, boome
 	frameCount := trimmedFrames
 	if !reverseOnly {
 		frameCount = trimmedFrames*2 - 1
+		if loopable {
+			frameCount--
+		}
 	}
 
 	args := []string{

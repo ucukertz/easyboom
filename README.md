@@ -12,11 +12,13 @@ Built with **Go**, **Wails (WebView2)**, and **Vanilla JS/CSS**, EasyBoom bridge
 Create seamless video loops with ease. The generator includes:
 - **Dual-Ended Trimming:** Independently exclude unwanted frames from the beginning or the end for a flawlessly fluid cycle. Sliders dynamically scale to the loaded video's total frame count with real-time time display.
 - **Fetch from Source:** Grab the current playback frame directly from the video player and set it as a trim boundary — no manual scrubbing needed.
+- **Frame Stepping:** Nudge trim boundaries one frame at a time with `<< step` / `step >>` buttons for pixel-perfect precision.
+- **Loopable:** When checked, removes the final frame to prevent a duplicate first/last frame when the output is looped back-to-back.
 - **Audio Mirroring:** Flip audio to play in reverse alongside the boomerang loop, or keep it playing forward normally.
 - **Only Reverse:** Output only the reversed portion of the trimmed segment instead of the full forward-backward loop. Useful for creating reversed clips without the repeat.
 
 ### Precision Cutting
-A dedicated tool for extracting clips with frame-accurate boundaries. Features native millisecond conversion and real-time boundary previews using time-synced metadata.
+A dedicated tool for extracting clips with frame-accurate boundaries. Features native millisecond conversion and real-time boundary previews using time-synced metadata. Includes `<< step` / `step >>` buttons for frame-by-frame adjustment of cut points.
 
 ### Video Joiner
 Quickly concatenate multiple source files into a single, high-quality video sequence.
@@ -27,7 +29,7 @@ Control your media's tempo from **0.1x (Slow-Motion)** to **5.0x (Hyperlapse)**.
 - **Loop Original:** Maintains the original audio's pace by looping or trimming the stream to fit the new video duration perfectly.
 
 ### Still Frame Extraction
-Extract high-quality, lossless images directly from your video. Seek to the exact frame you need and capture a standalone screenshot instantly. Frame indices are automatically clamped to valid bounds.
+Extract high-quality, lossless images directly from your video. Seek to the exact frame you need and capture a standalone screenshot instantly. Frame indices are automatically clamped to valid bounds. Step buttons let you nudge forward or backward one frame at a time for precise selection.
 
 ### Color Stabilization
 Normalize color shifts across an entire video using the **Reinhard et al. (2001)** color transfer algorithm. Frame 0 serves as the color reference — every subsequent frame is statistically remapped to match its luminance and chrominance distribution.
