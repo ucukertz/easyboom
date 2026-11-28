@@ -1,62 +1,284 @@
-import './style.css';
-import { ProcessJoin, ProcessCut, ProcessBoomerang, ProcessPace, ProbeVideo, SelectFile, DeleteFile, SaveFileAs, ExtractFrame, CopyToTemp, ProcessStabilize } from '../wailsjs/go/main/App';
+import '../node_modules/@fontsource/ibm-plex-sans/latin-400.css';
+import '../node_modules/@fontsource/ibm-plex-sans/latin-500.css';
+import '../node_modules/@fontsource/ibm-plex-sans/latin-600.css';
+import '../node_modules/@fontsource/ibm-plex-sans/latin-700.css';
+import '../node_modules/@fontsource/ibm-plex-mono/latin-400.css';
+import '../node_modules/@fontsource/ibm-plex-mono/latin-500.css';
+import '../node_modules/@fontsource/ibm-plex-mono/latin-600.css';
+
+import './styles/tokens.css';
+import './styles/base.css';
+import './styles/components.css';
+
+import {
+  ProcessJoin,
+  ProcessCut,
+  ProcessBoomerang,
+  ProcessPace,
+  ProbeVideo,
+  SelectFile,
+  DeleteFile,
+  SaveFileAs,
+  ExtractFrame,
+  CopyToTemp,
+  ProcessStabilize,
+} from '../wailsjs/go/main/App';
 import * as runtime from '../wailsjs/runtime';
+
+import {
+  createInitialState,
+  setMediaTarget,
+  applyProbeMetadata,
+  updateCutRange,
+  updateBoomerangRange,
+  stepBoundedFrame,
+  computeBoomerangExcludeEnd,
+  canProcessState,
+  applyTabSwitch,
+  promoteOutputToVideo1,
+  appendLogLine,
+} from './state.js';
+import { ICONS } from './icons.js';
+import { getBasename, isImagePath } from './utils/timecode.js';
+import { renderTopBar } from './components/topBar.js';
+import {
+  renderStageToolbar,
+  computeStageKey,
+  renderMediaWellContent,
+  bindMiniTransports,
+} from './components/stage.js';
+import {
+  computeTransportKey,
+  renderTransportDock,
+  syncPrimaryTransportUI,
+  syncTrimVisuals,
+  attachPrimaryVideoAndTimeline,
+} from './components/transport.js';
+import { renderInspector } from './components/inspector.js';
+import { renderConsoleShell, updateConsoleDOM } from './components/consoleDrawer.js';
 
 // THE IMMOVABLE SHIELD: Block all browser-level navigation globally
 window.addEventListener('dragover', (e) => e.preventDefault(), false);
 window.addEventListener('drop', (e) => e.preventDefault(), false);
 
-// App State
-const state = {
-  activeTab: 'boomerang',
-  video1: { path: '', name: '' },
-  video2: { path: '', name: '' },
-  video1Meta: { frames: 0, fps: 0 },
-  video2Meta: { frames: 0, fps: 0 },
-  cutStartFrame: 0,
-  cutEndFrame: 0,
-  isProcessing: false,
-  logs: [],
-  output: null,
-  isDragging: false,
-  excludeFrames: 0,
-  excludeStart: 0,
-  compareMedia: Array(10).fill(null).map(() => ({ path: '', name: '' })),
-  videoStates: {}, // Keyed by target id, stores { currentTime, isPlaying }
-  pace: 1.0,
-  paceAudio: 'scale', // 'scale' or 'repeat'
-  boomerangAudio: false,
-  boomerangReverseOnly: false,
-  boomerangLoopable: false,
-  consoleCollapsed: true,
-  stabilizeWorkers: 1,
-  stabilizeThreshold: 0.3,
-};
+const state = createInitialState();
 
+// ---------- Video State Persistence Across Stage Rebuilds ----------
+function captureVideoStates() {
+  document.querySelectorAll('video').forEach(v => {
+    if (v.id) {
+      state.videoStates[v.id] = {
+        currentTime: v.currentTime,
+        isPlaying: !v.paused,
+        muted: v.muted,
+      };
+    }
+  });
+}
+
+function restoreVideoStates() {
+  Object.keys(state.videoStates).forEach(id => {
+    const v = document.getElementById(id);
+    if (!v) return;
+    const saved = state.videoStates[id];
+    if (typeof saved.muted === 'boolean') v.muted = saved.muted;
+    const applyTime = () => {
+      try {
+        v.currentTime = saved.currentTime || 0;
+      } catch (e) { /* ignore seek before metadata */ }
+      if (saved.isPlaying) {
+        v.play().catch(err => console.warn('Playback restore interrupted:', err));
+      }
+    };
+    if (v.readyState >= 1) {
+      applyTime();
+    } else {
+      v.addEventListener('loadedmetadata', applyTime, { once: true });
+    }
+  });
+}
+
+// ---------- Keyed Render Pipeline (Never tears down <video> during scrubs/toggles) ----------
+function render() {
+  const app = document.querySelector('#app');
+
+  if (!app.querySelector('#main-workspace')) {
+    app.innerHTML = `
+      <div id="top-bar-slot"></div>
+      <main class="workspace" id="main-workspace">
+        <section class="stage-col">
+          <div id="stage-toolbar-slot"></div>
+          <div class="media-well" id="media-well"></div>
+          <div id="transport-slot"></div>
+        </section>
+        <div id="inspector-slot" class="inspector-slot"></div>
+      </main>
+      <div id="console-slot">${renderConsoleShell()}</div>
+    `;
+  }
+
+  document.getElementById('top-bar-slot').innerHTML = renderTopBar(state);
+  document.getElementById('stage-toolbar-slot').innerHTML = renderStageToolbar(state);
+
+  const mediaWell = document.getElementById('media-well');
+  const nextStageKey = computeStageKey(state);
+  if (mediaWell.dataset.stageKey !== nextStageKey) {
+    captureVideoStates();
+    const content = renderMediaWellContent(state);
+    mediaWell.className = content.scrollable ? 'media-well scrollable' : 'media-well';
+    mediaWell.innerHTML = content.html;
+    mediaWell.dataset.stageKey = nextStageKey;
+    bindMiniTransports(mediaWell);
+    attachPrimaryVideoAndTimeline(state);
+    restoreVideoStates();
+  }
+
+  const transportSlot = document.getElementById('transport-slot');
+  const nextTransportKey = computeTransportKey(state);
+  if (transportSlot.dataset.transportKey !== nextTransportKey) {
+    transportSlot.innerHTML = renderTransportDock(state);
+    transportSlot.dataset.transportKey = nextTransportKey;
+    attachPrimaryVideoAndTimeline(state);
+  } else {
+    syncPrimaryTransportUI(state);
+    syncTrimVisuals(state);
+  }
+
+  document.getElementById('inspector-slot').innerHTML = renderInspector(state);
+  updateConsoleDOM(state);
+}
+
+// ---------- Smooth 60fps Primary Playhead Sync & Pointer Drag ----------
+let activeTimelineDrag = null; // 'playhead' | 'in' | 'out'
+
+function frameFromTimelineEvent(e) {
+  const track = document.getElementById('timeline-track');
+  if (!track) return { frame: 0, ratio: 0 };
+  const rect = track.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+  const totalFrames = state.video1Meta?.frames || 0;
+  return { frame: Math.round(ratio * totalFrames), ratio };
+}
+
+function seekPrimaryByRatio(ratio) {
+  if (state.activeTab === 'compare' && state.compareSync) {
+    document.querySelectorAll('#media-well video').forEach(v => {
+      if (v.duration > 0) v.currentTime = ratio * v.duration;
+    });
+    return;
+  }
+  const videoEl = document.getElementById('v-video1');
+  if (!videoEl) return;
+  const dur = videoEl.duration || state.video1Meta?.duration || 0;
+  if (dur > 0) {
+    videoEl.currentTime = Math.max(0, Math.min(dur, ratio * dur));
+    state.videoStates['v-video1'] = { currentTime: videoEl.currentTime, isPlaying: !videoEl.paused, muted: videoEl.muted };
+    syncPrimaryTransportUI(state);
+  }
+}
+
+document.addEventListener('pointerdown', (e) => {
+  const hIn = e.target.closest('#handle-in');
+  const hOut = e.target.closest('#handle-out');
+  const wrap = e.target.closest('#timeline-wrap');
+
+  if (hIn) {
+    e.preventDefault();
+    e.stopPropagation();
+    activeTimelineDrag = 'in';
+    return;
+  }
+  if (hOut) {
+    e.preventDefault();
+    e.stopPropagation();
+    activeTimelineDrag = 'out';
+    return;
+  }
+  if (wrap) {
+    e.preventDefault();
+    activeTimelineDrag = 'playhead';
+    const { ratio } = frameFromTimelineEvent(e);
+    seekPrimaryByRatio(ratio);
+  }
+});
+
+window.addEventListener('pointermove', (e) => {
+  if (!activeTimelineDrag) return;
+  const { frame, ratio } = frameFromTimelineEvent(e);
+  if (activeTimelineDrag === 'playhead') {
+    seekPrimaryByRatio(ratio);
+  } else if (activeTimelineDrag === 'in') {
+    if (state.activeTab === 'boomerang') updateBoomerangRange(state, 'start', frame);
+    else if (state.activeTab === 'cut') updateCutRange(state, 'start', frame);
+    syncTrimVisuals(state);
+  } else if (activeTimelineDrag === 'out') {
+    if (state.activeTab === 'boomerang') updateBoomerangRange(state, 'end', frame);
+    else if (state.activeTab === 'cut') updateCutRange(state, 'end', frame);
+    syncTrimVisuals(state);
+  }
+});
+
+window.addEventListener('pointerup', () => {
+  activeTimelineDrag = null;
+});
+
+function tickPlayhead() {
+  const v = document.getElementById('v-video1');
+  if (v && !v.paused && !activeTimelineDrag) {
+    syncPrimaryTransportUI(state);
+  }
+  requestAnimationFrame(tickPlayhead);
+}
+requestAnimationFrame(tickPlayhead);
+
+// ---------- Global Keyboard Shortcuts ----------
+window.addEventListener('keydown', (e) => {
+  const tag = document.activeElement?.tagName;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+  if (e.code === 'Space') {
+    if (document.activeElement?.getAttribute('role') === 'checkbox') {
+      e.preventDefault();
+      document.activeElement.click();
+      return;
+    }
+    e.preventDefault();
+    window.togglePrimaryPlay();
+  } else if (e.code === 'ArrowLeft') {
+    e.preventDefault();
+    window.stepVideo(-1);
+  } else if (e.code === 'ArrowRight') {
+    e.preventDefault();
+    window.stepVideo(1);
+  } else if (e.key === 'i' || e.key === 'I') {
+    if (state.activeTab === 'boomerang') window.fetchFromSource('boomerang-start');
+    if (state.activeTab === 'cut') window.fetchFromSource('start');
+  } else if (e.key === 'o' || e.key === 'O') {
+    if (state.activeTab === 'boomerang') window.fetchFromSource('boomerang-end');
+    if (state.activeTab === 'cut') window.fetchFromSource('end');
+  }
+});
+
+// ---------- Window-Exposed Handlers (Preserving 100% Compatibility) ----------
 window.toggleConsole = () => {
   state.consoleCollapsed = !state.consoleCollapsed;
-  render();
+  updateConsoleDOM(state);
 };
 
-window.framesToTime = (frames, fps) => {
-  if (!fps || fps === 0) return "00:00:00.000";
-  const totalSeconds = frames / fps;
-  const h = Math.floor(totalSeconds / 3600);
-  const m = Math.floor((totalSeconds % 3600) / 60);
-  const s = Math.floor(totalSeconds % 60);
-  const ms = Math.floor((totalSeconds % 1) * 1000);
-
-  const pad = (n, len = 2) => String(n).padStart(len, '0');
-  return `${pad(h)}:${pad(m)}:${pad(s)}.${pad(ms, 3)}`;
+window.clearLogs = (e) => {
+  if (e) e.stopPropagation();
+  state.logs = ['> Ready.'];
+  updateConsoleDOM(state);
 };
 
 window.updateExcludeFrames = (val) => {
-  state.excludeFrames = parseInt(val) || 0;
-  render(); // Re-render to update slider labels
+  updateBoomerangRange(state, 'end', val);
+  syncTrimVisuals(state);
 };
+
 window.updateExcludeStart = (val) => {
-  state.excludeStart = parseInt(val) || 0;
-  render();
+  updateBoomerangRange(state, 'start', val);
+  syncTrimVisuals(state);
 };
 
 window.updateBoomerangAudio = (val) => {
@@ -75,616 +297,237 @@ window.updateBoomerangLoopable = (val) => {
 };
 
 window.stepFrame = (key, delta, boundKey) => {
-  const max = state.video1Meta.frames || 0;
-  let val = state[key] + delta;
-  if (boundKey !== undefined) {
-    val = delta > 0 ? Math.max(val, state[boundKey]) : Math.min(val, state[boundKey]);
+  let resolvedBound = boundKey;
+  let boundRole;
+  if (key === 'cutStartFrame') {
+    resolvedBound = 'cutEndFrame';
+    boundRole = 'max';
+  } else if (key === 'cutEndFrame') {
+    resolvedBound = 'cutStartFrame';
+    boundRole = 'min';
+  } else if (key === 'excludeStart') {
+    resolvedBound = 'excludeFrames';
+    boundRole = 'max';
+  } else if (key === 'excludeFrames') {
+    resolvedBound = 'excludeStart';
+    boundRole = 'min';
   }
-  state[key] = Math.max(0, Math.min(max, val));
+
+  stepBoundedFrame(state, key, delta, resolvedBound, boundRole);
   const videoEl = document.getElementById('v-video1');
   if (videoEl && state.video1Meta.fps) {
     const time = state[key] / state.video1Meta.fps;
     videoEl.currentTime = time;
-    state.videoStates['v-video1'] = { currentTime: time, isPlaying: !videoEl.paused };
+    state.videoStates['v-video1'] = { currentTime: time, isPlaying: !videoEl.paused, muted: videoEl.muted };
   }
-  render();
+  syncTrimVisuals(state);
+  syncPrimaryTransportUI(state);
 };
 
 window.stepVideo = (delta) => {
+  if (state.activeTab === 'compare' && state.compareSync) {
+    document.querySelectorAll('#media-well video').forEach(v => {
+      v.pause();
+      const match = v.id && v.id.match(/compareMedia\[(\d+)\]/);
+      const slotFps = match ? (state.compareMedia[parseInt(match[1], 10)]?.meta?.fps || 30) : 30;
+      const dur = v.duration || 0;
+      v.currentTime = Math.max(0, Math.min(dur, v.currentTime + delta * (1 / slotFps)));
+    });
+    return;
+  }
+
   const videoEl = document.getElementById('v-video1');
   if (!videoEl || !state.video1Meta.fps) return;
   const step = 1 / state.video1Meta.fps;
   const duration = videoEl.duration || 0;
   videoEl.currentTime = Math.max(0, Math.min(duration, videoEl.currentTime + delta * step));
-  state.videoStates['v-video1'] = { currentTime: videoEl.currentTime, isPlaying: !videoEl.paused };
+  state.videoStates['v-video1'] = { currentTime: videoEl.currentTime, isPlaying: !videoEl.paused, muted: videoEl.muted };
+  syncPrimaryTransportUI(state);
+};
+
+window.togglePrimaryPlay = () => {
+  if (state.activeTab === 'compare' && state.compareSync) {
+    const videos = Array.from(document.querySelectorAll('#media-well video'));
+    if (videos.length === 0) return;
+    const anyPaused = videos.some(v => v.paused);
+    videos.forEach(v => {
+      if (anyPaused) v.play().catch(() => {});
+      else v.pause();
+    });
+    const btn = document.getElementById('btn-play-toggle');
+    if (btn) btn.innerHTML = anyPaused ? ICONS.pause : ICONS.play;
+    return;
+  }
+
+  const videoEl = document.getElementById('v-video1');
+  if (!videoEl) return;
+  if (videoEl.paused) {
+    videoEl.play().catch(err => console.warn('Playback interrupted:', err));
+  } else {
+    videoEl.pause();
+  }
+  syncPrimaryTransportUI(state);
+};
+
+window.togglePrimaryLoop = () => {
+  state.loopPreview = !state.loopPreview;
+  const videoEl = document.getElementById('v-video1');
+  if (videoEl) videoEl.loop = state.loopPreview;
   render();
 };
 
+window.togglePrimaryMute = () => {
+  const videoEl = document.getElementById('v-video1');
+  if (!videoEl) return;
+  videoEl.muted = !videoEl.muted;
+  syncPrimaryTransportUI(state);
+};
+
+window.handleMonitorVideoClick = (e, videoId) => {
+  e.stopPropagation();
+  const v = document.getElementById(videoId);
+  if (!v) return;
+  if (v.paused) v.play().catch(() => {});
+  else v.pause();
+};
+
 window.updateCutFrames = (type, val) => {
-  const v = parseInt(val) || 0;
-  if (type === 'start') {
-    state.cutStartFrame = Math.min(v, state.cutEndFrame);
-  } else {
-    state.cutEndFrame = Math.max(v, state.cutStartFrame);
-  }
-  render();
+  updateCutRange(state, type, val);
+  syncTrimVisuals(state);
 };
 
 window.fetchFromSource = (type) => {
   const videoEl = document.getElementById('v-video1');
   if (!videoEl || !state.video1Meta.fps) return;
   const frame = Math.floor(videoEl.currentTime * state.video1Meta.fps);
-  if (type === 'start') {
-    window.updateCutFrames('start', frame);
-  } else if (type === 'end') {
-    window.updateCutFrames('end', frame);
+  if (type === 'start' || type === 'end') {
+    updateCutRange(state, type, frame);
   } else if (type === 'boomerang-start') {
-    state.excludeStart = frame;
-    render();
+    updateBoomerangRange(state, 'start', frame);
   } else if (type === 'boomerang-end') {
-    state.excludeFrames = frame;
-    render();
+    updateBoomerangRange(state, 'end', frame);
   }
+  syncTrimVisuals(state);
 };
 
 window.probeVideo = async (target) => {
   let path = '';
   if (target.includes('compareMedia')) {
-    const index = parseInt(target.match(/\[(\d+)\]/)[1]);
-    path = state.compareMedia[index].path;
+    const match = target.match(/\[(\d+)\]/);
+    const index = match ? parseInt(match[1], 10) : -1;
+    path = index >= 0 ? state.compareMedia[index].path : '';
   } else {
-    path = state[target].path;
+    path = state[target]?.path || '';
   }
 
-  if (!path) return;
-
-  // Skip probe for images
-  const ext = path.split('.').pop().toLowerCase();
-  if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'].includes(ext)) return;
+  if (!path || isImagePath(path)) return;
 
   try {
     const meta = await ProbeVideo(path);
-    if (target.includes('compareMedia')) {
-      const index = parseInt(target.match(/\[(\d+)\]/)[1]);
-      state.compareMedia[index].meta = meta;
-    } else {
-      state[target + 'Meta'] = meta;
-    }
-
-    state.logs.push(`> Probed: ${meta.frames} frames @ ${meta.fps.toFixed(1)} fps`);
-
-    if (target === 'video1' && state.activeTab !== 'compare') {
-      state.cutEndFrame = meta.frames || 0;
-      state.cutStartFrame = 0;
-      state.excludeStart = 0;
-      state.excludeFrames = meta.frames || 0;
-    }
+    applyProbeMetadata(state, target, meta);
+    appendLogLine(state, `> Probed: ${meta.frames} frames @ ${meta.fps.toFixed(1)} fps`);
     render();
   } catch (err) {
-    state.logs.push(`! Probe failed: ${err}`);
+    appendLogLine(state, `! Probe failed: ${err}`);
+    updateConsoleDOM(state);
   }
 };
 
-window.renderVideoPlayer = (path, name, type = 'input', target = '') => {
-  const isResult = type === 'result';
-  const trimInfo = isResult && state.activeTab === 'boomerang' && (state.excludeFrames > 0 || state.excludeStart > 0)
-    ? `<span style="font-size: 0.7rem; color: var(--text-muted); margin-left: 0.5rem;">[ -${state.excludeStart}f | -${state.excludeFrames}f ]</span>`
-    : '';
-  const headerText = isResult ? `Success! Output Ready ${trimInfo}` : `Input: ${target.toUpperCase().replace('VIDEO', 'Video ')}`;
-  const fileName = name || (path ? path.split('\\').pop() : '');
-
-  const ext = path ? path.split('.').pop().toLowerCase() : '';
-  const isImage = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'].includes(ext);
-  const mediaTag = isImage ?
-    `<img src="/preview/${path}" style="width: 100%; height: 100%; object-fit: contain;">` :
-    `<video id="v-${target}" src="/preview/${path}" controls loop onclick="event.stopPropagation()"></video>`;
-
-  return `
-    <div class="${isResult ? 'result-box' : 'dropzone has-video'}" 
-         ${!isResult ? `ondrop="window.handleDrop(event, '${target}')" ondragover="window.handleDragOver(event, '${target}')"` : ''}>
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 1rem; width: 100%;">
-         <h3 style="color: var(--accent); margin:0; font-size: 0.8rem;">${headerText}</h3>
-         <span style="font-size: 0.7rem; color: var(--text-muted); text-align: right; margin-left: 1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${fileName}</span>
-      </div>
-      <div class="video-stage">
-        ${mediaTag}
-      </div>
-      <div class="action-bar" style="width: 100%; justify-content: flex-end;">
-         ${isResult ? `
-           <button class="action-btn btn-save" onclick="window.useAsInput()" style="background: var(--accent); color: var(--bg-dark);">Use as Input</button><button class="action-btn btn-save" onclick="window.saveResult()">Save...</button>
-           <button class="action-btn btn-discard" onclick="window.discardResult()">Discard</button>
-         ` : `
-           <button class="action-btn btn-discard" onclick="window.clearVideo(event, '${target}')">Clear</button>
-         `}
-      </div>
-    </div>
-  `;
-};
-
-function captureVideoStates() {
-  document.querySelectorAll('video').forEach(v => {
-    if (v.id) {
-      state.videoStates[v.id] = {
-        currentTime: v.currentTime,
-        isPlaying: !v.paused
-      };
-    }
-  });
-}
-
-function restoreVideoStates() {
-  Object.keys(state.videoStates).forEach(id => {
-    const v = document.getElementById(id);
-    if (v) {
-      const saved = state.videoStates[id];
-      v.currentTime = saved.currentTime;
-      if (saved.isPlaying) {
-        v.play().catch(e => console.warn("Autoplay block or playback interrupted:", e));
-      }
-    }
-  });
-}
-
-function render() {
-  captureVideoStates();
-  const app = document.querySelector('#app');
-
-  // 1. Structural Initialization (Run once, never replace the scrolls again)
-  if (!app.querySelector('.content')) {
-    app.innerHTML = `
-      <header class="app-header">
-        <div class="app-title-bar">
-          <img src="/logo-universal.png" class="app-logo" alt="EasyBoom Logo">
-          <span class="app-title">EasyBoom</span>
-          <span class="app-version">v1.0.3</span>
-        </div>
-        <nav class="tabs">
-          <button class="tab-btn" onclick="window.switchTab('boomerang')">Boomerang</button>
-          <button class="tab-btn" onclick="window.switchTab('cut')">Cut</button>
-          <button class="tab-btn" onclick="window.switchTab('join')">Join</button>
-          <button class="tab-btn" onclick="window.switchTab('pace')">Pace</button>
-          <button class="tab-btn" onclick="window.switchTab('stabilize')">Stabilize</button>
-          <button class="tab-btn" onclick="window.switchTab('extract')">Extract</button>
-          <button class="tab-btn" onclick="window.switchTab('compare')">Compare</button>
-        </nav>
-      </header>
-      <main class="content">
-        <div id="video-workspace" style="display: grid; gap: 1.5rem; align-items: start; margin-bottom: 2rem;"></div>
-        <div id="settings-workspace" style="width: 100%; margin-bottom: 2rem;"></div>
-      </main>
-      <footer class="console-drawer" id="console-drawer">
-        <div class="console-header" onclick="window.toggleConsole()">
-          <div class="console-title">
-            <span class="status-indicator" id="status-indicator"></span>
-            <span>Console Log</span>
-          </div>
-          <button class="console-toggle-btn" id="console-toggle-btn">
-            <svg class="chevron-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"></polyline></svg>
-          </button>
-        </div>
-        <div class="console-body">
-          <div class="terminal" id="terminal"></div>
-        </div>
-      </footer>
-    `;
-  }
-
-  // 2. Tab Highlights (Fast CSS-only update)
-  app.querySelectorAll('.tab-btn').forEach(btn => {
-    // Match the tab name from the onclick attribute string
-    const onclickStr = btn.getAttribute('onclick');
-    if (onclickStr && onclickStr.includes(`'${state.activeTab}'`)) {
-      btn.classList.add('active');
-    } else {
-      btn.classList.remove('active');
-    }
-  });
-
-  // 3. Update Video Stage
-  const videoStage = document.getElementById('video-workspace');
-  videoStage.style.gridTemplateColumns = state.activeTab === 'compare' ? 'repeat(2, 1fr)' : 'repeat(auto-fit, minmax(380px, 1fr))';
-
-  const videoInputHTML = renderTabInputs();
-  const videoResultHTML = (state.output && state.activeTab !== 'compare')
-    ? window.renderVideoPlayer(state.output, state.output.split('\\').pop(), 'result')
-    : '';
-  videoStage.innerHTML = videoInputHTML + videoResultHTML;
-
-  // 4. Update Settings Layer
-  document.getElementById('settings-workspace').innerHTML = renderTabSettings();
-
-  // 5. Update Logs (Surgical terminal update)
-  const consoleDrawer = document.getElementById('console-drawer');
-  if (consoleDrawer) {
-    if (state.consoleCollapsed) {
-      consoleDrawer.classList.remove('expanded');
-    } else {
-      consoleDrawer.classList.add('expanded');
-    }
-  }
-
-  const indicator = document.getElementById('status-indicator');
-  if (indicator) {
-    indicator.className = 'status-indicator'; // Reset
-    if (state.isProcessing) {
-      indicator.classList.add('processing');
-    } else if (state.output) {
-      indicator.classList.add('success');
-    } else if (state.logs.some(l => l.includes('error') || l.includes('failed') || l.startsWith('!'))) {
-      indicator.classList.add('error');
-    }
-  }
-
-  const terminal = document.getElementById('terminal');
-  if (terminal) {
-    const logHTML = state.logs.length === 0 ? '> Ready.' : state.logs.map(log => `<div>${log}</div>`).join('');
-    // Only update if logs changed to avoid unnecessary repaint
-    if (terminal.innerHTML !== logHTML) {
-      terminal.innerHTML = logHTML;
-      terminal.scrollTop = terminal.scrollHeight;
-    }
-  }
-
-  restoreVideoStates();
-}
-
-function renderTabInputs() {
-  const file1Name = state.video1.name || 'Drop Video Here';
-  const file2Name = state.video2.name || 'Drop Video Here';
-
-  if (state.activeTab === 'compare') {
-    return state.compareMedia.map((media, index) => {
-      const target = `compareMedia[${index}]`;
-      if (media.path) {
-        return window.renderVideoPlayer(media.path, media.name, 'input', target);
-      }
-      return `
-        <div class="dropzone" ondrop="window.handleDrop(event, '${target}')" ondragover="window.handleDragOver(event, '${target}')" onclick="window.pickFile('${target}')">
-          <span class="dropzone-icon">+</span>
-          <span style="color: var(--text-muted); font-size: 0.7rem;">Slot ${index + 1}</span>
-        </div>
-      `;
-    }).join('');
-  }
-
-  if (state.activeTab === 'join') {
-    return `
-      ${state.video1.path ? window.renderVideoPlayer(state.video1.path, state.video1.name, 'input', 'video1') : `
-        <div class="dropzone" ondrop="window.handleDrop(event, 'video1')" ondragover="window.handleDragOver(event, 'video1')" onclick="window.pickFile('video1')">
-          <span class="dropzone-icon">1</span>
-          <span style="color: var(--accent); font-weight: 700;">${file1Name}</span>
-        </div>
-      `}
-      ${state.video2.path ? window.renderVideoPlayer(state.video2.path, state.video2.name, 'input', 'video2') : `
-        <div class="dropzone" ondrop="window.handleDrop(event, 'video2')" ondragover="window.handleDragOver(event, 'video2')" onclick="window.pickFile('video2')">
-          <span class="dropzone-icon">2</span>
-          <span style="color: var(--accent); font-weight: 700;">${file2Name}</span>
-        </div>
-      `}
-    `;
-  }
-
-  const iconMap = { 'boomerang': 'B', 'cut': 'C', 'pace': 'P', 'extract': 'F', 'stabilize': 'S' };
-  const icon = iconMap[state.activeTab] || '+';
-  return `
-    ${state.video1.path ?
-      window.renderVideoPlayer(state.video1.path, state.video1.name, 'input', 'video1') : `
-      <div class="dropzone" ondrop="window.handleDrop(event, 'video1')" ondragover="window.handleDragOver(event, 'video1')" onclick="window.pickFile('video1')">
-        <span class="dropzone-icon">${icon}</span>
-        <span style="color: var(--accent); font-weight: 700;">${file1Name}</span>
-      </div>
-    `}
-  `;
-}
-
-function renderTabSettings() {
-  const isLoaded = !!state.video1.path;
-
-  if (state.activeTab === 'boomerang') {
-    const meta = state.video1Meta;
-    return `
-      <div class="settings-card" style="background: var(--bg-card); padding: 1.5rem; border-radius: 0.8rem; border: 1px solid var(--border); display: flex; align-items: flex-end; gap: 2rem; width: 100%; box-sizing: border-box;">
-         <div style="flex: 1; display: flex; flex-direction: column; gap: 1rem;">
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem;">
-               <div>
-                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-                     <label style="font-size: 0.7rem; color: var(--text-muted); font-weight: bold; text-transform: uppercase;">Trim START: Frame ${state.excludeStart}</label>
-                     <span style="font-size: 0.7rem; color: var(--accent); font-family: monospace;">${window.framesToTime(state.excludeStart, meta.fps)}</span>
-                  </div>
-                  <input type="range" 
-                         value="${state.excludeStart}" 
-                         min="0" max="${meta.frames || 60}" 
-                         ${!isLoaded ? 'disabled' : ''}
-                         oninput="window.updateExcludeStart(this.value)"
-                         style="width: 100%; cursor: pointer;" />
-                  <div style="display: flex; gap: 0.3rem; margin-top: 0.4rem;">
-                     <button onclick="window.stepFrame('excludeStart', -1)" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">&laquo; step</button>
-                     <button onclick="window.fetchFromSource('boomerang-start')" ${!isLoaded ? 'disabled' : ''} style="flex: 1; padding: 0.3rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; text-transform: uppercase; font-weight: bold;">Fetch from source</button>
-                     <button onclick="window.stepFrame('excludeStart', 1)" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">step &raquo;</button>
-                  </div>
-               </div>
-
-               <div>
-                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-                     <label style="font-size: 0.7rem; color: var(--text-muted); font-weight: bold; text-transform: uppercase;">Trim END: Frame ${state.excludeFrames}</label>
-                     <span style="font-size: 0.7rem; color: var(--accent); font-family: monospace;">${window.framesToTime(state.excludeFrames, meta.fps)}</span>
-                  </div>
-                  <input type="range" 
-                         value="${state.excludeFrames}" 
-                         min="0" max="${meta.frames || 60}" 
-                         ${!isLoaded ? 'disabled' : ''}
-                         oninput="window.updateExcludeFrames(this.value)"
-                         style="width: 100%; cursor: pointer;" />
-                  <div style="display: flex; gap: 0.3rem; margin-top: 0.4rem;">
-                     <button onclick="window.stepFrame('excludeFrames', -1)" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">&laquo; step</button>
-                     <button onclick="window.fetchFromSource('boomerang-end')" ${!isLoaded ? 'disabled' : ''} style="flex: 1; padding: 0.3rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; text-transform: uppercase; font-weight: bold;">Fetch from source</button>
-                     <button onclick="window.stepFrame('excludeFrames', 1)" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">step &raquo;</button>
-                  </div>
-               </div>
-            </div>
-            
-            <div style="display: flex; gap: 1.5rem; align-items: center; margin-top: 0.5rem;">
-               <label style="display: flex; align-items: center; gap: 0.4rem; cursor: pointer; color: ${state.boomerangLoopable ? 'var(--accent)' : 'var(--text-muted)'}; font-size: 0.8rem;">
-                  <input type="checkbox" id="boomerangLoopableCheck" ${state.boomerangLoopable ? 'checked' : ''} onchange="window.updateBoomerangLoopable(this.checked)"> Loopable
-               </label>
-               <label style="display: flex; align-items: center; gap: 0.4rem; cursor: pointer; color: ${state.boomerangAudio ? 'var(--accent)' : 'var(--text-muted)'}; font-size: 0.8rem;">
-                  <input type="checkbox" id="boomerangAudioCheck" ${state.boomerangAudio ? 'checked' : ''} onchange="window.updateBoomerangAudio(this.checked)"> Flip Audio
-               </label>
-               <label style="display: flex; align-items: center; gap: 0.4rem; cursor: pointer; color: ${state.boomerangReverseOnly ? 'var(--accent)' : 'var(--text-muted)'}; font-size: 0.8rem;">
-                   <input type="checkbox" id="boomerangReverseOnlyCheck" ${state.boomerangReverseOnly ? 'checked' : ''} onchange="window.updateBoomerangReverseOnly(this.checked)"> Only Reverse
-                </label>
-             </div>
-         </div>
-         
-         <button class="primary-btn"
-                 onclick="window.startProcessing()" 
-                 style="min-width: 200px; padding: 1.2rem;"
-                 ${canProcess() ? '' : 'disabled'}>
-           ${state.isProcessing ? 'Processing...' : 'Run Boomerang'}
-         </button>
-      </div>
-    `;
-  }
-
-  if (state.activeTab === 'extract') {
-    const meta = state.video1Meta;
-    return `
-      <div class="settings-card" style="background: var(--bg-card); padding: 1.5rem; border-radius: 0.8rem; border: 1px solid var(--border); display: flex; align-items: flex-end; gap: 2rem; width: 100%; box-sizing: border-box;">
-         <div style="flex: 1; display: flex; flex-direction: column; gap: 1rem;">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-               <label style="font-size: 0.8rem; color: var(--text-muted); font-weight: bold; text-transform: uppercase;">Capture Frame</label>
-               <span style="display: flex; align-items: center; gap: 0.3rem;">
-                  <button onclick="window.stepVideo(-1)" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">&laquo; step</button>
-                  <span style="font-size: 1rem; color: var(--accent); font-family: monospace; font-weight: bold; background: var(--bg-dark); padding: 0.2rem 0.6rem; border-radius: 4px;">Time: ${state.videoStates['v-video1'] ? window.framesToTime(Math.floor(state.videoStates['v-video1'].currentTime * meta.fps), meta.fps) : '00:00:00.000'}</span>
-                  <button onclick="window.stepVideo(1)" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">step &raquo;</button>
-               </span>
-            </div>
-            <div style="color: var(--text-muted); font-size: 0.75rem;">Seek the video to the desired frame and click "Extract Current Frame".</div>
-         </div>
-         
-         <button class="primary-btn" 
-                 onclick="window.startProcessing()" 
-                 style="min-width: 200px; padding: 1.2rem;"
-                 ${isLoaded ? '' : 'disabled'}>
-            ${state.isProcessing ? 'Capturing...' : 'Extract Current Frame'}
-         </button>
-      </div>
-    `;
-  }
-
-  if (state.activeTab === 'cut') {
-    const meta = state.video1Meta;
-    return `
-      <div class="settings-card" style="background: var(--bg-card); padding: 1.5rem; border-radius: 0.8rem; border: 1px solid var(--border); display: flex; align-items: flex-end; gap: 2rem; width: 100%; box-sizing: border-box;">
-         <div style="flex: 1; display: flex; flex-direction: column; gap: 1.5rem;">
-            <h3 style="font-size: 0.8rem; color: var(--text-muted); font-weight: bold; text-transform: uppercase; margin: 0;">Clip Boundary Adjustment</h3>
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 2rem;">
-              <div style="width: 100%;">
-                 <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
-                   <label style="font-size: 0.7rem; color: var(--text-muted); font-weight: bold;">START: Frame ${state.cutStartFrame}</label>
-                   <span style="font-size: 0.7rem; color: var(--accent); font-family: monospace;">${window.framesToTime(state.cutStartFrame, meta.fps)}</span>
-                 </div>
-                 <input type="range" 
-                        value="${state.cutStartFrame}" 
-                        min="0" max="${meta.frames || 0}" 
-                        ${!isLoaded ? 'disabled' : ''}
-                        oninput="window.updateCutFrames('start', this.value)"
-                        style="width: 100%; cursor: pointer;" />
-                 <div style="display: flex; gap: 0.3rem; margin-top: 0.4rem;">
-                    <button onclick="window.stepFrame('cutStartFrame', -1, 'cutEndFrame')" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">&laquo; step</button>
-                    <button onclick="window.fetchFromSource('start')" ${!isLoaded ? 'disabled' : ''} style="flex: 1; padding: 0.3rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; text-transform: uppercase; font-weight: bold;">Fetch from source</button>
-                    <button onclick="window.stepFrame('cutStartFrame', 1, 'cutEndFrame')" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">step &raquo;</button>
-                 </div>
-              </div>
-              <div style="width: 100%;">
-                 <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
-                   <label style="font-size: 0.7rem; color: var(--text-muted); font-weight: bold;">END: Frame ${state.cutEndFrame}</label>
-                   <span style="font-size: 0.7rem; color: var(--accent); font-family: monospace;">${window.framesToTime(state.cutEndFrame, meta.fps)}</span>
-                 </div>
-                 <input type="range" 
-                        value="${state.cutEndFrame}" 
-                        min="0" max="${meta.frames || 0}" 
-                        ${!isLoaded ? 'disabled' : ''}
-                        oninput="window.updateCutFrames('end', this.value)"
-                        style="width: 100%; cursor: pointer;" />
-                 <div style="display: flex; gap: 0.3rem; margin-top: 0.4rem;">
-                    <button onclick="window.stepFrame('cutEndFrame', -1, 'cutStartFrame')" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">&laquo; step</button>
-                    <button onclick="window.fetchFromSource('end')" ${!isLoaded ? 'disabled' : ''} style="flex: 1; padding: 0.3rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; text-transform: uppercase; font-weight: bold;">Fetch from source</button>
-                    <button onclick="window.stepFrame('cutEndFrame', 1, 'cutStartFrame')" ${!isLoaded ? 'disabled' : ''} style="flex: 0 0 auto; padding: 0.3rem 0.6rem; font-size: 0.7rem; background: var(--bg-dark); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-weight: bold;">step &raquo;</button>
-                 </div>
-              </div>
-            </div>
-         </div>
-
-         <button class="primary-btn" 
-                 onclick="window.startProcessing()" 
-                 style="min-width: 200px; padding: 1.2rem;"
-                 ${canProcess() ? '' : 'disabled'}>
-            ${state.isProcessing ? 'Processing...' : 'Run Cut'}
-         </button>
-      </div>
-    `;
-  }
-
-  if (state.activeTab === 'pace') {
-    return `
-      <div class="settings-card" style="background: var(--bg-card); padding: 1.5rem; border-radius: 0.8rem; border: 1px solid var(--border); display: flex; align-items: flex-end; gap: 2rem; width: 100%; box-sizing: border-box;">
-         <div style="flex: 1; display: flex; flex-direction: column; gap: 1rem;">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-               <label style="font-size: 0.8rem; color: var(--text-muted); font-weight: bold; text-transform: uppercase;">Playback Velocity</label>
-               <span style="font-size: 1rem; color: var(--accent); font-family: monospace; font-weight: bold; background: var(--bg-dark); padding: 0.2rem 0.6rem; border-radius: 4px;">x${state.pace.toFixed(1)}</span>
-            </div>
-            <input type="range" 
-                   value="${state.pace}" 
-                   min="0.1" max="5.0" step="0.1"
-                   ${!isLoaded ? 'disabled' : ''}
-                   oninput="window.updatePace(this.value)"
-                   style="width: 100%; cursor: pointer; opacity: ${!isLoaded ? 0.3 : 1};" />
-            
-            <div style="display: flex; gap: 1.5rem; align-items: center; margin-top: 0.5rem;">
-               <span style="font-size: 0.7rem; color: var(--text-muted); font-weight: bold; text-transform: uppercase;">Audio Handling:</span>
-               <label style="display: flex; align-items: center; gap: 0.4rem; cursor: pointer; color: ${state.paceAudio === 'scale' ? 'var(--accent)' : 'var(--text-muted)'}; font-size: 0.8rem;">
-                  <input type="radio" name="paceAudio" value="scale" ${state.paceAudio === 'scale' ? 'checked' : ''} onchange="window.updatePaceAudio(this.value)"> Scale Speed
-               </label>
-               <label style="display: flex; align-items: center; gap: 0.4rem; cursor: pointer; color: ${state.paceAudio === 'repeat' ? 'var(--accent)' : 'var(--text-muted)'}; font-size: 0.8rem;">
-                  <input type="radio" name="paceAudio" value="repeat" ${state.paceAudio === 'repeat' ? 'checked' : ''} onchange="window.updatePaceAudio(this.value)"> Loop Original
-               </label>
-            </div>
-         </div>
-         
-         <button class="primary-btn" 
-                 onclick="window.startProcessing()" 
-                 style="min-width: 200px; padding: 1.2rem;"
-                 ${canProcess() ? '' : 'disabled'}>
-           ${state.isProcessing ? 'Processing...' : 'Run Pace'}
-         </button>
-      </div>
-    `;
-  }
-
-  if (state.activeTab === 'join') {
-    return `
-      <div class="settings-card" style="background: var(--bg-card); padding: 1.5rem; border-radius: 0.8rem; border: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; width: 100%; box-sizing: border-box;">
-         <div style="color: var(--text-muted); font-size: 0.8rem; font-weight: bold; text-transform: uppercase;">Sequence: Input 1 + Input 2</div>
-         <button class="primary-btn" 
-                 onclick="window.startProcessing()" 
-                 style="min-width: 200px; padding: 1.2rem;"
-                 ${canProcess() ? '' : 'disabled'}>
-            ${state.isProcessing ? 'Processing...' : 'Run Join'}
-         </button>
-      </div>
-    `;
-  }
-
-  if (state.activeTab === 'stabilize') {
-    const maxWorkers = navigator.hardwareConcurrency || 4;
-    const workerOpts = Array.from({length: maxWorkers}, (_, i) =>
-      `<option value="${i+1}" ${state.stabilizeWorkers === i+1 ? 'selected' : ''}>${i+1}</option>`
-    ).join('');
-    return `
-      <div class="settings-card" style="background: var(--bg-card); padding: 1.5rem; border-radius: 0.8rem; border: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; width: 100%; box-sizing: border-box;">
-         <div style="flex: 1; display: flex; flex-direction: column; gap: 0.5rem;">
-            <div style="font-size: 0.8rem; color: var(--text-muted); font-weight: bold; text-transform: uppercase;">Color Stabilization</div>
-            <div style="font-size: 0.7rem; color: var(--text-muted);">Reinhard transfer — frame 0 is the color reference for every subsequent frame.</div>
-            <div style="display: flex; align-items: center; gap: 1.5rem; margin-top: 0.3rem;">
-               <div style="display: flex; align-items: center; gap: 0.5rem;">
-                  <label style="font-size: 0.7rem; color: var(--text-muted); font-weight: bold; text-transform: uppercase;">Workers:</label>
-                  <select onchange="window.updateStabilizeWorkers(this.value)"
-                          style="background: var(--bg-dark); color: var(--accent); border: 1px solid var(--border); border-radius: 4px; padding: 0.3rem 0.5rem; font-size: 0.8rem; cursor: pointer;">
-                     ${workerOpts}
-                  </select>
-               </div>
-               <div style="display: flex; align-items: center; gap: 0.5rem; flex: 1;">
-                  <label style="font-size: 0.7rem; color: var(--text-muted); font-weight: bold; text-transform: uppercase; white-space: nowrap;">Dark Protect:</label>
-                  <input type="range"
-                         min="0" max="1" step="0.005"
-                         value="${state.stabilizeThreshold}"
-                         oninput="window.updateStabilizeThreshold(this.value)"
-                         style="flex: 1; cursor: pointer;" />
-                  <span style="font-size: 0.75rem; color: var(--accent); font-family: monospace; font-weight: bold; min-width: 2.5rem; text-align: right;">${state.stabilizeThreshold.toFixed(3)}</span>
-               </div>
-            </div>
-         </div>
-         <button class="primary-btn" 
-                 onclick="window.startProcessing()" 
-                 style="min-width: 200px; padding: 1.2rem;"
-                 ${canProcess() ? '' : 'disabled'}>
-            ${state.isProcessing ? 'Processing...' : 'Run Stabilize'}
-         </button>
-      </div>
-    `;
-  }
-
-  if (state.activeTab === 'compare') {
-    return `
-      <div class="settings-card" style="background: var(--bg-card); padding: 1rem 1.5rem; border-radius: 0.8rem; border: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; width: 100%; box-sizing: border-box;">
-         <div style="color: var(--text-muted); font-size: 0.8rem; font-weight: bold; text-transform: uppercase;">Compare View</div>
-         <button class="action-btn btn-discard" onclick="window.clearAllCompare()">Clear All Slots</button>
-      </div>
-    `;
-  }
-
-  return '';
-}
-
-function canProcess() {
-  if (state.isProcessing) return false;
-  if (state.activeTab === 'cut') return !!state.video1.path;
-  if (state.activeTab === 'join') return !!state.video1.path && !!state.video2.path;
-  return !!state.video1.path;
-}
-
+// Drag & Drop Coordination
 let _pendingDropTarget = '';
 
-// Logic to process dropped files
+function clearDragHighlights() {
+  document.querySelectorAll('.drag-over').forEach(el => el.classList.remove('drag-over'));
+}
+
 window.handleDragOver = (e, target) => {
   e.preventDefault();
   _pendingDropTarget = target;
+  if (e.currentTarget && !e.currentTarget.classList.contains('drag-over')) {
+    clearDragHighlights();
+    e.currentTarget.classList.add('drag-over');
+  }
+};
+
+window.handleDragLeave = (e) => {
+  if (e.currentTarget && !e.currentTarget.contains(e.relatedTarget)) {
+    e.currentTarget.classList.remove('drag-over');
+  }
 };
 
 window.handleDrop = (e) => {
   e.preventDefault();
+  clearDragHighlights();
 };
 
-// Global Actions
+// Navigation & View Controls
 window.switchTab = (tab) => {
-  state.activeTab = tab;
-  state.output = null;
-  state.logs = ['> Switched to ' + tab.toUpperCase()];
-  state.videoStates = {}; 
+  applyTabSwitch(state, tab);
   render();
 };
 
-window.pickFile = async (target) => {
-  const path = await SelectFile();
-  if (path) {
-    const name = path.split('\\').pop();
-    if (target.includes('compareMedia')) {
-      const index = parseInt(target.match(/\[(\d+)\]/)[1]);
-      state.compareMedia[index] = { path, name };
-    } else {
-      state[target] = { path, name };
-    }
-    state.logs.push(`> Selected: ${name}`);
-    await window.probeVideo(target);
+window.setViewMode = (mode) => {
+  state.viewMode = mode;
+  render();
+};
+
+window.addCompareSlot = () => {
+  if (state.compareVisibleCount < 10) {
+    state.compareVisibleCount++;
     render();
   }
 };
 
+window.removeCompareSlot = (idx) => {
+  if (idx >= 0 && idx < state.compareMedia.length && !state.compareMedia[idx].path && state.compareVisibleCount > 2) {
+    state.compareMedia.splice(idx, 1);
+    state.compareMedia.push({ path: '', name: '' });
+    state.compareVisibleCount--;
+    render();
+  }
+};
+
+window.setCompareGrid = (mode) => {
+  state.compareGridMode = mode;
+  render();
+};
+
+window.toggleCompareSync = () => {
+  state.compareSync = !state.compareSync;
+  render();
+};
+
+// File Management
+window.pickFile = async (target) => {
+  const path = await SelectFile();
+  if (path) {
+    const name = getBasename(path);
+    setMediaTarget(state, target, path, name);
+    appendLogLine(state, `> Selected: ${name}`);
+    render();
+    await window.probeVideo(target);
+  }
+};
+
 window.clearVideo = (e, target) => {
-  e.stopPropagation();
-  delete state.videoStates[`v-${target}`]; // Clear state for this slot
-  if (target.includes('compareMedia')) {
-    const index = parseInt(target.match(/\[(\d+)\]/)[1]);
-    state.compareMedia[index] = { path: '', name: '' };
-  } else {
-    state[target] = { path: '', name: '' };
+  if (e) e.stopPropagation();
+  delete state.videoStates[`v-${target}`];
+  setMediaTarget(state, target, '', '');
+  if (target === 'video1') {
+    state.video1Meta = { frames: 0, fps: 0, duration: 0 };
+    state.cutStartFrame = 0;
+    state.cutEndFrame = 0;
+    state.excludeStart = 0;
+    state.excludeFrames = 0;
+  } else if (target === 'video2') {
+    state.video2Meta = { frames: 0, fps: 0, duration: 0 };
   }
   render();
 };
 
 window.clearAllCompare = () => {
   state.compareMedia = Array(10).fill(null).map(() => ({ path: '', name: '' }));
+  state.compareVisibleCount = 2;
   render();
 };
 
@@ -693,12 +536,14 @@ window.saveResult = async () => {
   try {
     const newPath = await SaveFileAs(state.output);
     if (newPath) {
-      state.logs.push(`> Result saved successfully: ${newPath}`);
+      appendLogLine(state, `> Result saved successfully: ${newPath}`);
       state.output = null;
+      state.viewMode = 'split';
       render();
     }
   } catch (err) {
-    state.logs.push(`! Save failed: ${err}`);
+    appendLogLine(state, `! Save failed: ${err}`);
+    updateConsoleDOM(state);
   }
 };
 
@@ -706,15 +551,18 @@ window.discardResult = async () => {
   if (!state.output) return;
   try {
     await DeleteFile(state.output);
-    state.logs.push(`> Discarded.`);
+    appendLogLine(state, `> Discarded.`);
     state.output = null;
+    state.viewMode = 'split';
     render();
   } catch (err) {
-    state.logs.push(`! Delete failed: ${err}`);
+    appendLogLine(state, `! Delete failed: ${err}`);
+    updateConsoleDOM(state);
   }
 };
 
 window.startProcessing = async () => {
+  if (!canProcessState(state)) return;
   state.isProcessing = true;
   state.logs = ['> Starting FFmpeg...'];
   render();
@@ -726,21 +574,30 @@ window.startProcessing = async () => {
     } else if (state.activeTab === 'cut') {
       result = await ProcessCut(state.video1.path, state.cutStartFrame, state.cutEndFrame);
     } else if (state.activeTab === 'boomerang') {
-      result = await ProcessBoomerang(state.video1.path, state.excludeStart, (state.video1Meta.frames || 0) - state.excludeFrames, state.boomerangAudio, state.boomerangReverseOnly, state.boomerangLoopable);
+      result = await ProcessBoomerang(
+        state.video1.path,
+        state.excludeStart,
+        computeBoomerangExcludeEnd(state),
+        state.boomerangAudio,
+        state.boomerangReverseOnly,
+        state.boomerangLoopable
+      );
     } else if (state.activeTab === 'pace') {
       result = await ProcessPace(state.video1.path, state.pace, state.paceAudio);
     } else if (state.activeTab === 'extract') {
       const videoEl = document.getElementById('v-video1');
-      const frameIndex = videoEl ? Math.floor(videoEl.currentTime * state.video1Meta.fps) : 0;
+      const fps = state.video1Meta?.fps || 0;
+      const frameIndex = videoEl && fps > 0 ? Math.floor(videoEl.currentTime * fps) : 0;
       result = await ExtractFrame(state.video1.path, frameIndex);
     } else if (state.activeTab === 'stabilize') {
       result = await ProcessStabilize(state.video1.path, state.stabilizeWorkers, state.stabilizeThreshold);
     }
 
-    state.output = result; render();
-    state.logs.push(`> Final result at ${result}`);
+    state.output = result;
+    state.viewMode = state.activeTab === 'join' ? 'output' : 'split';
+    appendLogLine(state, `> Final result at ${result}`);
   } catch (err) {
-    state.logs.push(`! FFmpeg error: ${err}`);
+    appendLogLine(state, `! FFmpeg error: ${err}`);
   } finally {
     state.isProcessing = false;
     render();
@@ -749,7 +606,13 @@ window.startProcessing = async () => {
 
 window.updatePace = (val) => {
   state.pace = parseFloat(val);
-  render();
+  const badge = document.getElementById('pace-badge');
+  if (badge) badge.textContent = `${state.pace.toFixed(1)}×`;
+  const slider = document.getElementById('slider-pace');
+  if (slider && document.activeElement !== slider) slider.value = String(state.pace);
+  document.querySelectorAll('.pace-chip').forEach(btn => {
+    btn.classList.toggle('active', Math.abs(parseFloat(btn.dataset.val) - state.pace) < 0.01);
+  });
 };
 
 window.updatePaceAudio = (val) => {
@@ -758,67 +621,52 @@ window.updatePaceAudio = (val) => {
 };
 
 window.updateStabilizeWorkers = (val) => {
-  state.stabilizeWorkers = parseInt(val) || 1;
+  state.stabilizeWorkers = parseInt(val, 10) || 1;
   render();
 };
 
 window.updateStabilizeThreshold = (val) => {
   state.stabilizeThreshold = parseFloat(val) || 0;
-  render();
+  const badge = document.getElementById('threshold-badge');
+  if (badge) badge.textContent = state.stabilizeThreshold.toFixed(3);
 };
 
 window.useAsInput = async () => {
-  if (!state.output) return;
-  const path = state.output;
-  const name = path.split('\\').pop();
-  
-  state.video1 = { path, name };
-  state.output = null; // Important: Clear output as it's now an input
-  state.logs.push(`> Result promoted to Input 1`);
-  
-  await window.probeVideo('video1');
+  if (!promoteOutputToVideo1(state)) return;
   render();
+  await window.probeVideo('video1');
 };
 
 // INITIALIZATION
 render();
 
 // FFmpeg Real-time Logs
-runtime.EventsOn("ffmpeg-log", (line) => {
-  state.logs.push(line);
-  if (state.logs.length > 200) state.logs.shift();
-  const terminal = document.getElementById('terminal');
-  if (terminal) {
-    terminal.innerHTML = state.logs.map(log => `<div style="margin-bottom: 2px;">${log}</div>`).join('');
-    terminal.scrollTop = terminal.scrollHeight;
-  }
+runtime.EventsOn('ffmpeg-log', (line) => {
+  appendLogLine(state, line);
+  updateConsoleDOM(state);
 });
 
 // Register file drop handler via Wails runtime (gives native file paths on WebView2)
 runtime.OnFileDrop(async (x, y, paths) => {
+  clearDragHighlights();
   if (!paths || paths.length === 0 || !_pendingDropTarget) return;
 
   const sourcePath = paths[0];
-  const name = sourcePath.split('\\').pop();
+  const name = getBasename(sourcePath);
   const target = _pendingDropTarget;
+  _pendingDropTarget = '';
 
-  state.logs.push(`> File dropped: ${name}`);
-  render();
+  appendLogLine(state, `> File dropped: ${name}`);
+  updateConsoleDOM(state);
 
   try {
     const tempPath = await CopyToTemp(sourcePath, name);
-
-    if (target.includes('compareMedia')) {
-      const index = parseInt(target.match(/\[(\d+)\]/)[1]);
-      state.compareMedia[index] = { path: tempPath, name };
-    } else {
-      state[target] = { path: tempPath, name };
-    }
-
-    state.logs.push(`> Loaded: ${name} via native copy`);
+    setMediaTarget(state, target, tempPath, name);
+    appendLogLine(state, `> Loaded: ${name} via native copy`);
     render();
     await window.probeVideo(target);
   } catch (err) {
-    state.logs.push(`! Error loading file: ${err}`);
+    appendLogLine(state, `! Error loading file: ${err}`);
+    updateConsoleDOM(state);
   }
 }, false); // useDropTarget=false — we track target via _pendingDropTarget

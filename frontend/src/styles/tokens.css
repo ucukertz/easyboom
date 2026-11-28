@@ -1,0 +1,42 @@
+:root {
+  /* True neutral 0-chroma darkroom surfaces */
+  --bg-canvas: #0e0e10;
+  --bg-well: #080809;
+  --bg-surface: #161618;
+  --bg-elevated: #1e1e22;
+  --bg-hover: #26262b;
+  --bg-active: #2e2e34;
+
+  /* Structural hairlines */
+  --border-subtle: #26262a;
+  --border-strong: #38383f;
+
+  /* Neutral typography ink */
+  --text-primary: #ececef;
+  --text-secondary: #a0a0ab;
+  --text-muted: #656570;
+
+  /* Calibrated Studio Cobalt / Cerulean Blue */
+  --accent: #4f93e8;
+  --accent-hover: #6ca6ee;
+  --accent-cta: #2e6fd9;
+  --accent-cta-hover: #3a7be4;
+  --accent-fg: #f5f8fc;
+  --accent-ink: #0b121c;
+  --accent-tint: rgba(79, 147, 232, 0.14);
+  --accent-tint-strong: rgba(79, 147, 232, 0.26);
+
+  /* Flat semantic indicators */
+  --status-processing: #d99b26;
+  --status-ready: #4ca973;
+  --status-ready-tint: rgba(76, 169, 115, 0.14);
+  --status-danger: #d6574c;
+  --status-danger-tint: rgba(214, 87, 76, 0.14);
+
+  --font-sans: 'IBM Plex Sans', 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', 'Consolas', monospace;
+
+  --ease-tool: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 100ms;
+  --dur-drawer: 180ms;
+}
