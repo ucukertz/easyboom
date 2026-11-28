@@ -76,3 +76,12 @@ test('grid and inspector flex containers enforce min-width: 0 to prevent split-v
   assert.ok(compCss.includes('.output-filename'));
   assert.ok(compCss.includes('.mini-scrub'));
 });
+
+test('topBar places EasyBoom version label on the right without logo image', () => {
+  const s = createInitialState();
+  const top = renderTopBar(s);
+  assert.ok(!top.includes('logo-universal.png'));
+  assert.ok(!top.includes('<img'));
+  assert.ok(top.indexOf('<nav class="mode-rail"') < top.indexOf('<div class="brand">'));
+  assert.ok(top.includes('EasyBoom'));
+});

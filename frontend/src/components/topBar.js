@@ -13,15 +13,13 @@ export function renderTopBar(state) {
 
   return `
     <header class="studio-bar">
-      <div class="brand">
-        <img src="/logo-universal.png" class="brand-icon" alt="EasyBoom Logo" />
-        <span class="brand-name">EasyBoom</span>
-        <span class="brand-ver">v1.1.0</span>
-      </div>
       <nav class="mode-rail" aria-label="Tools">
         ${modeButtons}
       </nav>
-      <div class="bar-right"></div>
+      <div class="brand">
+        <span class="brand-name">EasyBoom</span>
+        <span class="brand-ver">v1.1.0</span>
+      </div>
     </header>
   `;
 }
